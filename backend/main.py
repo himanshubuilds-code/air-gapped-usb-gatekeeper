@@ -1,8 +1,9 @@
 import asyncio
 import csv
 import io
-import sqlite3
 import shutil
+import sqlite3
+import sys
 import time
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone
@@ -90,12 +91,20 @@ async def lifespan(app: FastAPI):
     observer.schedule(USBDropHandler(), str(WATCH_DIR), recursive=False)
     observer.start()
 
-    usb_monitor = USBMonitorThread(on_drive_inserted=handle_usb_inserted)
-    usb_monitor.start()
+    usb_monitor = None
+    try:
+        if sys.platform == "win32":
+            usb_monitor = USBMonitorThread(on_drive_inserted=handle_usb_inserted)
+            usb_monitor.start()
+        else:
+            print("[USB MONITOR] Skipping hardware polling on non-Windows host.")
+    except Exception as e:
+        print(f"[USB MONITOR] Disabled: {e}")
 
     yield
 
-    usb_monitor.stop()
+    if usb_monitor:
+        usb_monitor.stop()
     observer.stop()
     observer.join()
 
@@ -152,9 +161,13 @@ def export_audit_csv():
 
     output = io.StringIO()
     writer = csv.writer(output)
-    writer.writerow(["ID", "Timestamp (UTC)", "Filename", "SHA-256", "Size (Bytes)", "Status", "Reasons"])
+    writer.writerow(
+        ["ID", "Timestamp (UTC)", "Filename", "SHA-256", "Size (Bytes)", "Status", "Reasons"]
+    )
     for r in rows:
-        writer.writerow([r["id"], r["timestamp"], r["filename"], r["sha256"], r["size_bytes"], r["status"], r["reasons"]])
+        writer.writerow(
+            [r["id"], r["timestamp"], r["filename"], r["sha256"], r["size_bytes"], r["status"], r["reasons"]]
+        )
 
     output.seek(0)
     filename = f"usb_audit_report_{datetime.now(timezone.utc).strftime('%Y%m%d_%H%M%S')}.csv"
@@ -183,7 +196,9 @@ def release_quarantined_file(log_id: int):
             (new_reason, log_id),
         )
         conn.commit()
-        updated = dict(conn.execute("SELECT * FROM scan_logs WHERE id = ?", (log_id,)).fetchone())
+        updated = dict(
+            conn.execute("SELECT * FROM scan_logs WHERE id = ?", (log_id,)).fetchone()
+        )
     return updated
 
 
@@ -205,7 +220,9 @@ def delete_quarantined_file(log_id: int):
             (new_reason, log_id),
         )
         conn.commit()
-        updated = dict(conn.execute("SELECT * FROM scan_logs WHERE id = ?", (log_id,)).fetchone())
+        updated = dict(
+            conn.execute("SELECT * FROM scan_logs WHERE id = ?", (log_id,)).fetchone()
+        )
     return updated
 
 
@@ -219,7 +236,4 @@ async def websocket_endpoint(websocket: WebSocket):
     except WebSocketDisconnect:
         if websocket in active_connections:
             active_connections.remove(websocket)
-
-
-
 
