@@ -11,8 +11,8 @@ interface ScanLog {
   reasons: string;
 }
 
-const API_BASE = "http://127.0.0.1:8000";
-const WS_URL = "ws://127.0.0.1:8000/ws/live";
+const API_BASE = import.meta.env.VITE_API_URL || "http://127.0.0.1:8000";
+const WS_URL = API_BASE.replace(/^http/, "ws") + "/ws/live";
 
 export default function App() {
   const [logs, setLogs] = useState<ScanLog[]>([]);
