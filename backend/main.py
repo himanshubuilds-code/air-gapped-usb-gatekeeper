@@ -9,7 +9,7 @@ from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 
-from fastapi import FastAPI, HTTPException, WebSocket, WebSocketDisconnect
+from fastapi import FastAPI, File, HTTPException, UploadFile, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import StreamingResponse
 from watchdog.events import FileSystemEventHandler
@@ -225,6 +225,21 @@ def delete_quarantined_file(log_id: int):
         )
     return updated
 
+
+@app.post("/api/scan/upload")
+async def upload_and_scan(file: UploadFile = File(...)):
+    safe_name = Path(file.filename or "uploaded_file").name
+    temp_path = WATCH_DIR / safe_name
+
+    content = await file.read()
+    temp_path.write_bytes(content)
+
+    result = scan_and_route(temp_path)
+    if not result:
+        raise HTTPException(status_code=500, detail="File scan failed")
+
+    await broadcast_event(result)
+    return result
 
 @app.websocket("/ws/live")
 async def websocket_endpoint(websocket: WebSocket):

@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import "./App.css";
 
 interface ScanLog {
@@ -17,6 +17,8 @@ const WS_URL = API_BASE.replace(/^http/, "ws") + "/ws/live";
 export default function App() {
   const [logs, setLogs] = useState<ScanLog[]>([]);
   const [connected, setConnected] = useState(false);
+  const [uploading, setUploading] = useState(false);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   const loadLogs = () => {
     fetch(`${API_BASE}/api/logs`)
@@ -32,12 +34,41 @@ export default function App() {
     ws.onopen = () => setConnected(true);
     ws.onclose = () => setConnected(false);
     ws.onmessage = () => {
-      // Refresh from DB so new entries always have their SQLite id for actions
       loadLogs();
     };
 
     return () => ws.close();
   }, []);
+
+  const handleUploadClick = () => {
+    fileInputRef.current?.click();
+  };
+
+  const handleFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+
+    setUploading(true);
+    const formData = new FormData();
+    formData.append("file", file);
+
+    try {
+      const res = await fetch(`${API_BASE}/api/scan/upload`, {
+        method: "POST",
+        body: formData,
+      });
+      if (res.ok) {
+        loadLogs();
+      } else {
+        console.error("Upload scan failed:", res.statusText);
+      }
+    } catch (err) {
+      console.error("Upload error:", err);
+    } finally {
+      setUploading(false);
+      e.target.value = "";
+    }
+  };
 
   const handleExportCSV = () => {
     window.open(`${API_BASE}/api/export/csv`, "_blank");
@@ -77,6 +108,19 @@ export default function App() {
           <p className="subtitle">Offline Malware Sanitization &amp; Audit Kiosk</p>
         </div>
         <div className="header-actions">
+          <input
+            ref={fileInputRef}
+            type="file"
+            style={{ display: "none" }}
+            onChange={handleFileChange}
+          />
+          <button
+            className="upload-btn"
+            onClick={handleUploadClick}
+            disabled={uploading}
+          >
+            {uploading ? "Scanning..." : "Upload & Scan File"}
+          </button>
           <button className="export-btn" onClick={handleExportCSV}>
             Export CSV Report
           </button>
@@ -160,8 +204,7 @@ export default function App() {
               {logs.length === 0 && (
                 <tr>
                   <td colSpan={7} className="empty">
-                    No files scanned yet. Drop a file into{" "}
-                    <code>mock_usb_in/</code> or plug in a USB drive.
+                    No files scanned yet. Click <strong>Upload &amp; Scan File</strong> above to test a file.
                   </td>
                 </tr>
               )}
@@ -172,6 +215,4 @@ export default function App() {
     </div>
   );
 }
-
-
 
