@@ -3,28 +3,35 @@ import csv
 import hashlib
 import hmac
 import io
-import os
 import secrets
 import shutil
-import sqlite3
 import sys
 import time
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 
-from fastapi import Depends, FastAPI, File, Header, HTTPException, Query, UploadFile, WebSocket, WebSocketDisconnect
+from fastapi import (
+    Depends,
+    FastAPI,
+    File,
+    Header,
+    HTTPException,
+    Query,
+    UploadFile,
+    WebSocket,
+    WebSocketDisconnect,
+)
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel
 from watchdog.events import FileSystemEventHandler
 from watchdog.observers import Observer
 
+from db import execute, execute_insert, fetch_all, fetch_one, init_db
 from scanner import (
-    DB_PATH,
     QUARANTINE_DIR,
     STAGING_DIR,
-    init_db,
     scan_and_route,
     scan_usb_file_readonly,
 )
@@ -33,8 +40,6 @@ from usb_monitor import USBMonitorThread
 WATCH_DIR = Path(__file__).parent / "mock_usb_in"
 WATCH_DIR.mkdir(parents=True, exist_ok=True)
 
-# In-memory token store: token -> {"id": int, "username": str}
-sessions: dict[str, dict] = {}
 active_connections: list[WebSocket] = []
 loop: asyncio.AbstractEventLoop | None = None
 
@@ -47,7 +52,9 @@ class AuthPayload(BaseModel):
 def hash_password(password: str, salt: str | None = None) -> tuple[str, str]:
     if salt is None:
         salt = secrets.token_hex(16)
-    dk = hashlib.pbkdf2_hmac("sha256", password.encode("utf-8"), salt.encode("utf-8"), 100_000)
+    dk = hashlib.pbkdf2_hmac(
+        "sha256", password.encode("utf-8"), salt.encode("utf-8"), 100_000
+    )
     return dk.hex(), salt
 
 
@@ -56,11 +63,28 @@ def verify_password(password: str, expected_hash: str, salt: str) -> bool:
     return hmac.compare_digest(actual_hash, expected_hash)
 
 
+def create_session(user_id: int, username: str) -> str:
+    token = secrets.token_urlsafe(32)
+    now = datetime.now(timezone.utc).isoformat()
+    execute(
+        "INSERT INTO sessions (token, user_id, username, created_at) VALUES (?, ?, ?, ?)",
+        (token, user_id, username, now),
+    )
+    return token
+
+
+def get_user_by_token(token: str) -> dict | None:
+    row = fetch_one("SELECT user_id, username FROM sessions WHERE token = ?", (token,))
+    if not row:
+        return None
+    return {"id": row["user_id"], "username": row["username"]}
+
+
 def get_current_user(authorization: str | None = Header(default=None)) -> dict:
     if not authorization or not authorization.startswith("Bearer "):
         raise HTTPException(status_code=401, detail="Not authenticated")
     token = authorization.split(" ", 1)[1].strip()
-    user = sessions.get(token)
+    user = get_user_by_token(token)
     if not user:
         raise HTTPException(status_code=401, detail="Invalid or expired session")
     return user
@@ -159,6 +183,7 @@ def find_quarantined_file(sha256: str) -> Path | None:
 
 # ---------------- AUTH ENDPOINTS ----------------
 
+
 @app.post("/api/auth/register")
 def register(payload: AuthPayload):
     username = payload.username.strip().lower()
@@ -168,38 +193,32 @@ def register(payload: AuthPayload):
             detail="Username must be at least 3 characters and password at least 4 characters.",
         )
 
-    pw_hash, salt = hash_password(payload.password)
-    now = datetime.now(timezone.utc).isoformat()
-    try:
-        with sqlite3.connect(DB_PATH) as conn:
-            cur = conn.execute(
-                "INSERT INTO users (username, password_hash, salt, created_at) VALUES (?, ?, ?, ?)",
-                (username, pw_hash, salt, now),
-            )
-            user_id = cur.lastrowid
-            conn.commit()
-    except sqlite3.IntegrityError:
+    existing = fetch_one("SELECT id FROM users WHERE username = ?", (username,))
+    if existing:
         raise HTTPException(status_code=409, detail="Username is already taken.")
 
-    token = secrets.token_urlsafe(32)
+    pw_hash, salt = hash_password(payload.password)
+    now = datetime.now(timezone.utc).isoformat()
+    user_id = execute_insert(
+        "INSERT INTO users (username, password_hash, salt, created_at) VALUES (?, ?, ?, ?)",
+        (username, pw_hash, salt, now),
+    )
+
+    token = create_session(user_id, username)
     user = {"id": user_id, "username": username}
-    sessions[token] = user
     return {"token": token, "user": user}
 
 
 @app.post("/api/auth/login")
 def login(payload: AuthPayload):
     username = payload.username.strip().lower()
-    with sqlite3.connect(DB_PATH) as conn:
-        conn.row_factory = sqlite3.Row
-        row = conn.execute("SELECT * FROM users WHERE username = ?", (username,)).fetchone()
+    row = fetch_one("SELECT * FROM users WHERE username = ?", (username,))
 
     if not row or not verify_password(payload.password, row["password_hash"], row["salt"]):
         raise HTTPException(status_code=401, detail="Invalid username or password.")
 
-    token = secrets.token_urlsafe(32)
+    token = create_session(row["id"], row["username"])
     user = {"id": row["id"], "username": row["username"]}
-    sessions[token] = user
     return {"token": token, "user": user}
 
 
@@ -207,7 +226,7 @@ def login(payload: AuthPayload):
 def logout(authorization: str | None = Header(default=None)):
     if authorization and authorization.startswith("Bearer "):
         token = authorization.split(" ", 1)[1].strip()
-        sessions.pop(token, None)
+        execute("DELETE FROM sessions WHERE token = ?", (token,))
     return {"ok": True}
 
 
@@ -218,46 +237,46 @@ def me(user: dict = Depends(get_current_user)):
 
 # ---------------- USER-SCOPED LOGS & ACTIONS ----------------
 
+
 @app.get("/api/logs")
 def get_logs(user: dict = Depends(get_current_user)):
-    with sqlite3.connect(DB_PATH) as conn:
-        conn.row_factory = sqlite3.Row
-        rows = conn.execute(
-            "SELECT * FROM scan_logs WHERE user_id = ? ORDER BY id DESC LIMIT 100",
-            (user["id"],),
-        ).fetchall()
-    return [dict(r) for r in rows]
+    return fetch_all(
+        "SELECT * FROM scan_logs WHERE user_id = ? ORDER BY id DESC LIMIT 100",
+        (user["id"],),
+    )
 
 
 @app.get("/api/stats")
 def get_stats(user: dict = Depends(get_current_user)):
-    with sqlite3.connect(DB_PATH) as conn:
-        total = conn.execute(
-            "SELECT COUNT(*) FROM scan_logs WHERE user_id = ?", (user["id"],)
-        ).fetchone()[0]
-        approved = conn.execute(
-            "SELECT COUNT(*) FROM scan_logs WHERE user_id = ? AND status = 'APPROVED'",
-            (user["id"],),
-        ).fetchone()[0]
-        quarantined = conn.execute(
-            "SELECT COUNT(*) FROM scan_logs WHERE user_id = ? AND status = 'QUARANTINED'",
-            (user["id"],),
-        ).fetchone()[0]
-    return {"total": total, "approved": approved, "quarantined": quarantined}
+    total = fetch_one(
+        "SELECT COUNT(*) AS cnt FROM scan_logs WHERE user_id = ?", (user["id"],)
+    )
+    approved = fetch_one(
+        "SELECT COUNT(*) AS cnt FROM scan_logs WHERE user_id = ? AND status = 'APPROVED'",
+        (user["id"],),
+    )
+    quarantined = fetch_one(
+        "SELECT COUNT(*) AS cnt FROM scan_logs WHERE user_id = ? AND status = 'QUARANTINED'",
+        (user["id"],),
+    )
+    return {
+        "total": total["cnt"] if total else 0,
+        "approved": approved["cnt"] if approved else 0,
+        "quarantined": quarantined["cnt"] if quarantined else 0,
+    }
 
 
 @app.get("/api/export/csv")
 def export_audit_csv(token: str = Query(...)):
-    user = sessions.get(token)
+    user = get_user_by_token(token)
     if not user:
         raise HTTPException(status_code=401, detail="Invalid or expired session")
 
-    with sqlite3.connect(DB_PATH) as conn:
-        conn.row_factory = sqlite3.Row
-        rows = conn.execute(
-            "SELECT id, timestamp, filename, sha256, size_bytes, status, reasons FROM scan_logs WHERE user_id = ? ORDER BY id DESC",
-            (user["id"],),
-        ).fetchall()
+    rows = fetch_all(
+        "SELECT id, timestamp, filename, sha256, size_bytes, status, reasons "
+        "FROM scan_logs WHERE user_id = ? ORDER BY id DESC",
+        (user["id"],),
+    )
 
     output = io.StringIO()
     writer = csv.writer(output)
@@ -266,7 +285,15 @@ def export_audit_csv(token: str = Query(...)):
     )
     for r in rows:
         writer.writerow(
-            [r["id"], r["timestamp"], r["filename"], r["sha256"], r["size_bytes"], r["status"], r["reasons"]]
+            [
+                r["id"],
+                r["timestamp"],
+                r["filename"],
+                r["sha256"],
+                r["size_bytes"],
+                r["status"],
+                r["reasons"],
+            ]
         )
 
     output.seek(0)
@@ -289,25 +316,17 @@ async def upload_and_scan(
     content = await file.read()
     temp_path.write_bytes(content)
 
-    result = scan_and_route(temp_path)
+    result = scan_and_route(temp_path, user_id=user["id"])
     if not result:
         raise HTTPException(status_code=500, detail="File scan failed")
 
-    # Tag the latest inserted row with this user's ID and clean filename
-    with sqlite3.connect(DB_PATH) as conn:
-        conn.execute(
-            """
-            UPDATE scan_logs
-            SET user_id = ?, filename = ?
-            WHERE id = (SELECT MAX(id) FROM scan_logs)
-            """,
-            (user["id"], safe_name),
-        )
-        conn.commit()
-        conn.row_factory = sqlite3.Row
-        updated = dict(
-            conn.execute("SELECT * FROM scan_logs WHERE id = (SELECT MAX(id) FROM scan_logs)").fetchone()
-        )
+    execute(
+        "UPDATE scan_logs SET filename = ? WHERE id = ?",
+        (safe_name, result["id"]),
+    )
+    updated = fetch_one("SELECT * FROM scan_logs WHERE id = ?", (result["id"],))
+    if not updated:
+        raise HTTPException(status_code=500, detail="Failed to retrieve scan record")
 
     await broadcast_event(updated)
     return updated
@@ -315,54 +334,42 @@ async def upload_and_scan(
 
 @app.post("/api/quarantine/{log_id}/release")
 def release_quarantined_file(log_id: int, user: dict = Depends(get_current_user)):
-    with sqlite3.connect(DB_PATH) as conn:
-        conn.row_factory = sqlite3.Row
-        row = conn.execute(
-            "SELECT * FROM scan_logs WHERE id = ? AND user_id = ?", (log_id, user["id"])
-        ).fetchone()
-        if not row:
-            raise HTTPException(status_code=404, detail="Log entry not found")
+    row = fetch_one(
+        "SELECT * FROM scan_logs WHERE id = ? AND user_id = ?", (log_id, user["id"])
+    )
+    if not row:
+        raise HTTPException(status_code=404, detail="Log entry not found")
 
-        q_file = find_quarantined_file(row["sha256"])
-        if q_file and q_file.exists():
-            shutil.move(str(q_file), str(STAGING_DIR / q_file.name))
+    q_file = find_quarantined_file(row["sha256"])
+    if q_file and q_file.exists():
+        shutil.move(str(q_file), str(STAGING_DIR / q_file.name))
 
-        new_reason = f"{row['reasons']} | Released to staging_safe by {user['username']}"
-        conn.execute(
-            "UPDATE scan_logs SET status = 'APPROVED', reasons = ? WHERE id = ? AND user_id = ?",
-            (new_reason, log_id, user["id"]),
-        )
-        conn.commit()
-        updated = dict(
-            conn.execute("SELECT * FROM scan_logs WHERE id = ?", (log_id,)).fetchone()
-        )
-    return updated
+    new_reason = f"{row['reasons']} | Released to staging_safe by {user['username']}"
+    execute(
+        "UPDATE scan_logs SET status = 'APPROVED', reasons = ? WHERE id = ? AND user_id = ?",
+        (new_reason, log_id, user["id"]),
+    )
+    return fetch_one("SELECT * FROM scan_logs WHERE id = ?", (log_id,))
 
 
 @app.delete("/api/quarantine/{log_id}")
 def delete_quarantined_file(log_id: int, user: dict = Depends(get_current_user)):
-    with sqlite3.connect(DB_PATH) as conn:
-        conn.row_factory = sqlite3.Row
-        row = conn.execute(
-            "SELECT * FROM scan_logs WHERE id = ? AND user_id = ?", (log_id, user["id"])
-        ).fetchone()
-        if not row:
-            raise HTTPException(status_code=404, detail="Log entry not found")
+    row = fetch_one(
+        "SELECT * FROM scan_logs WHERE id = ? AND user_id = ?", (log_id, user["id"])
+    )
+    if not row:
+        raise HTTPException(status_code=404, detail="Log entry not found")
 
-        q_file = find_quarantined_file(row["sha256"])
-        if q_file and q_file.exists():
-            q_file.unlink()
+    q_file = find_quarantined_file(row["sha256"])
+    if q_file and q_file.exists():
+        q_file.unlink()
 
-        new_reason = f"{row['reasons']} | Quarantined copy permanently deleted"
-        conn.execute(
-            "UPDATE scan_logs SET status = 'DELETED', reasons = ? WHERE id = ? AND user_id = ?",
-            (new_reason, log_id, user["id"]),
-        )
-        conn.commit()
-        updated = dict(
-            conn.execute("SELECT * FROM scan_logs WHERE id = ?", (log_id,)).fetchone()
-        )
-    return updated
+    new_reason = f"{row['reasons']} | Quarantined copy permanently deleted"
+    execute(
+        "UPDATE scan_logs SET status = 'DELETED', reasons = ? WHERE id = ? AND user_id = ?",
+        (new_reason, log_id, user["id"]),
+    )
+    return fetch_one("SELECT * FROM scan_logs WHERE id = ?", (log_id,))
 
 
 @app.websocket("/ws/live")
@@ -375,4 +382,6 @@ async def websocket_endpoint(websocket: WebSocket):
     except WebSocketDisconnect:
         if websocket in active_connections:
             active_connections.remove(websocket)
+
+
 

@@ -1,11 +1,11 @@
 import hashlib
 import shutil
-import sqlite3
 from datetime import datetime, timezone
 from pathlib import Path
 
+from db import execute_insert, init_db
+
 BASE_DIR = Path(__file__).parent
-DB_PATH = BASE_DIR / "audit.db"
 STAGING_DIR = BASE_DIR / "staging_safe"
 QUARANTINE_DIR = BASE_DIR / "quarantine"
 
@@ -33,39 +33,6 @@ MAGIC_SIGNATURES = {
 MZ_EXECUTABLE_HEADER = b"MZ"
 
 
-def init_db():
-    with sqlite3.connect(DB_PATH) as conn:
-        conn.execute(
-            """
-            CREATE TABLE IF NOT EXISTS users (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                username TEXT UNIQUE NOT NULL,
-                password_hash TEXT NOT NULL,
-                salt TEXT NOT NULL,
-                created_at TEXT NOT NULL
-            )
-            """
-        )
-        conn.execute(
-            """
-            CREATE TABLE IF NOT EXISTS scan_logs (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                timestamp TEXT NOT NULL,
-                filename TEXT NOT NULL,
-                sha256 TEXT NOT NULL,
-                size_bytes INTEGER NOT NULL,
-                status TEXT NOT NULL,
-                reasons TEXT NOT NULL,
-                user_id INTEGER
-            )
-            """
-        )
-        cols = [r[1] for r in conn.execute("PRAGMA table_info(scan_logs)").fetchall()]
-        if "user_id" not in cols:
-            conn.execute("ALTER TABLE scan_logs ADD COLUMN user_id INTEGER")
-        conn.commit()
-
-
 def compute_sha256(file_path: Path) -> str:
     h = hashlib.sha256()
     with file_path.open("rb") as f:
@@ -76,13 +43,11 @@ def compute_sha256(file_path: Path) -> str:
 
 def analyze_file(file_path: Path) -> tuple[str, list[str]]:
     reasons: list[str] = []
-    name_lower = file_path.name.lower()
     suffixes = [s.lower() for s in file_path.suffixes]
 
     # 1. Double-extension check (e.g., invoice.pdf.exe)
     if len(suffixes) >= 2 and suffixes[-1] in DANGEROUS_EXTENSIONS:
         reasons.append(f"Double extension detected ({''.join(suffixes[-2:])})")
-
     # 2. Dangerous executable/script extension
     elif suffixes and suffixes[-1] in DANGEROUS_EXTENSIONS:
         reasons.append(f"Blocked executable/script extension ({suffixes[-1]})")
@@ -105,7 +70,7 @@ def analyze_file(file_path: Path) -> tuple[str, list[str]]:
         if expected_magic and not header.startswith(expected_magic):
             reasons.append(f"File signature mismatch for {ext}")
 
-    # 4. EICAR test signature & obvious suspicious script keywords
+    # 4. EICAR test signature check
     if EICAR_MARKER in full_bytes:
         reasons.append("EICAR antivirus test signature detected")
 
@@ -124,16 +89,13 @@ def log_scan_result(
     user_id: int | None = None,
 ) -> dict:
     timestamp = datetime.now(timezone.utc).isoformat()
-    with sqlite3.connect(DB_PATH) as conn:
-        cur = conn.execute(
-            """
-            INSERT INTO scan_logs (timestamp, filename, sha256, size_bytes, status, reasons, user_id)
-            VALUES (?, ?, ?, ?, ?, ?, ?)
-            """,
-            (timestamp, filename, sha256, size_bytes, status, reasons, user_id),
-        )
-        log_id = cur.lastrowid
-        conn.commit()
+    log_id = execute_insert(
+        """
+        INSERT INTO scan_logs (timestamp, filename, sha256, size_bytes, status, reasons, user_id)
+        VALUES (?, ?, ?, ?, ?, ?, ?)
+        """,
+        (timestamp, filename, sha256, size_bytes, status, reasons, user_id),
+    )
 
     return {
         "id": log_id,
@@ -201,3 +163,5 @@ def scan_usb_file_readonly(file_path: Path, user_id: int | None = None) -> dict 
         user_id=user_id,
     )
 
+
+   

@@ -2,3 +2,4 @@ fastapi
 uvicorn[standard]
 watchdog
 python-multipart
+psycopg2-binary
