@@ -186,14 +186,16 @@ def find_quarantined_file(sha256: str) -> Path | None:
 
 @app.post("/api/auth/register")
 def register(payload: AuthPayload):
-    username = payload.username.strip().lower()
+    username = payload.username.strip()
     if len(username) < 3 or len(payload.password) < 4:
         raise HTTPException(
             status_code=400,
             detail="Username must be at least 3 characters and password at least 4 characters.",
         )
 
-    existing = fetch_one("SELECT id FROM users WHERE username = ?", (username,))
+    existing = fetch_one(
+        "SELECT id FROM users WHERE LOWER(username) = LOWER(?)", (username,)
+    )
     if existing:
         raise HTTPException(status_code=409, detail="Username is already taken.")
 
@@ -211,8 +213,10 @@ def register(payload: AuthPayload):
 
 @app.post("/api/auth/login")
 def login(payload: AuthPayload):
-    username = payload.username.strip().lower()
-    row = fetch_one("SELECT * FROM users WHERE username = ?", (username,))
+    username = payload.username.strip()
+    row = fetch_one(
+        "SELECT * FROM users WHERE LOWER(username) = LOWER(?)", (username,)
+    )
 
     if not row or not verify_password(payload.password, row["password_hash"], row["salt"]):
         raise HTTPException(status_code=401, detail="Invalid username or password.")
@@ -382,6 +386,7 @@ async def websocket_endpoint(websocket: WebSocket):
     except WebSocketDisconnect:
         if websocket in active_connections:
             active_connections.remove(websocket)
+
 
 
 
