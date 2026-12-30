@@ -48,6 +48,7 @@ body {
   letter-spacing: -0.02em;
   background: linear-gradient(90deg, #4f46e5, #0ea5e9);
   -webkit-background-clip: text;
+  background-clip: text;
   -webkit-text-fill-color: transparent;
 }
 
@@ -505,6 +506,7 @@ tbody tr:hover {
   font-weight: 800;
   background: linear-gradient(90deg, #4f46e5, #0ea5e9);
   -webkit-background-clip: text;
+  background-clip: text;
   -webkit-text-fill-color: transparent;
 }
 
