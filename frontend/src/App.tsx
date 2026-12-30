@@ -11,6 +11,11 @@ interface ScanLog {
   reasons: string;
 }
 
+interface User {
+  id: number;
+  username: string;
+}
+
 type TabKey = "ALL" | "APPROVED" | "QUARANTINED" | "DELETED";
 
 const API_BASE = import.meta.env.VITE_API_URL || "http://127.0.0.1:8000";
@@ -23,6 +28,20 @@ function formatBytes(bytes: number): string {
 }
 
 export default function App() {
+  const [token, setToken] = useState<string | null>(() => localStorage.getItem("ug_token"));
+  const [user, setUser] = useState<User | null>(() => {
+    const saved = localStorage.getItem("ug_user");
+    return saved ? JSON.parse(saved) : null;
+  });
+
+  // Auth form state
+  const [authMode, setAuthMode] = useState<"login" | "register">("login");
+  const [username, setUsername] = useState("");
+  const [password, setPassword] = useState("");
+  const [authError, setAuthError] = useState("");
+  const [authLoading, setAuthLoading] = useState(false);
+
+  // Dashboard state
   const [logs, setLogs] = useState<ScanLog[]>([]);
   const [connected, setConnected] = useState(false);
   const [uploading, setUploading] = useState(false);
@@ -37,27 +56,85 @@ export default function App() {
     setTimeout(() => setToast(null), 3200);
   };
 
-  const loadLogs = () => {
-    fetch(`${API_BASE}/api/logs`)
-      .then((res) => res.json())
-      .then((data: ScanLog[]) => setLogs(data))
+  const handleLogout = () => {
+    if (token) {
+      fetch(`${API_BASE}/api/auth/logout`, {
+        method: "POST",
+        headers: { Authorization: `Bearer ${token}` },
+      }).catch(() => {});
+    }
+    localStorage.removeItem("ug_token");
+    localStorage.removeItem("ug_user");
+    setToken(null);
+    setUser(null);
+    setLogs([]);
+  };
+
+  const loadLogs = (activeToken = token) => {
+    if (!activeToken) return;
+    fetch(`${API_BASE}/api/logs`, {
+      headers: { Authorization: `Bearer ${activeToken}` },
+    })
+      .then((res) => {
+        if (res.status === 401) {
+          handleLogout();
+          return null;
+        }
+        return res.json();
+      })
+      .then((data: ScanLog[] | null) => {
+        if (data) setLogs(data);
+      })
       .catch((err) => console.error("Failed to fetch logs:", err));
   };
 
   useEffect(() => {
-    loadLogs();
+    if (!token) return;
+    loadLogs(token);
 
     const ws = new WebSocket(WS_URL);
     ws.onopen = () => setConnected(true);
     ws.onclose = () => setConnected(false);
     ws.onmessage = () => {
-      loadLogs();
+      loadLogs(token);
     };
 
     return () => ws.close();
-  }, []);
+  }, [token]);
+
+  const handleAuthSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setAuthError("");
+    setAuthLoading(true);
+
+    const endpoint = authMode === "login" ? "/api/auth/login" : "/api/auth/register";
+    try {
+      const res = await fetch(`${API_BASE}${endpoint}`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ username, password }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        setAuthError(data.detail || "Authentication failed.");
+        return;
+      }
+      localStorage.setItem("ug_token", data.token);
+      localStorage.setItem("ug_user", JSON.stringify(data.user));
+      setToken(data.token);
+      setUser(data.user);
+      setUsername("");
+      setPassword("");
+      showToast(`Welcome, ${data.user.username}!`, "ok");
+    } catch {
+      setAuthError("Could not reach server. Please try again.");
+    } finally {
+      setAuthLoading(false);
+    }
+  };
 
   const uploadFile = async (file: File) => {
+    if (!token) return;
     setUploading(true);
     const formData = new FormData();
     formData.append("file", file);
@@ -65,11 +142,12 @@ export default function App() {
     try {
       const res = await fetch(`${API_BASE}/api/scan/upload`, {
         method: "POST",
+        headers: { Authorization: `Bearer ${token}` },
         body: formData,
       });
       if (res.ok) {
         const result: ScanLog = await res.json();
-        loadLogs();
+        loadLogs(token);
         if (result.status === "APPROVED") {
           showToast(`${file.name} passed all checks (APPROVED)`, "ok");
         } else {
@@ -78,8 +156,7 @@ export default function App() {
       } else {
         showToast("Upload scan failed. Please try again.", "err");
       }
-    } catch (err) {
-      console.error("Upload error:", err);
+    } catch {
       showToast("Network error while uploading file.", "err");
     } finally {
       setUploading(false);
@@ -100,14 +177,16 @@ export default function App() {
   };
 
   const handleExportCSV = () => {
-    window.open(`${API_BASE}/api/export/csv`, "_blank");
-    showToast("Downloading CSV audit report...", "ok");
+    if (!token) return;
+    window.open(`${API_BASE}/api/export/csv?token=${encodeURIComponent(token)}`, "_blank");
+    showToast("Downloading your CSV audit report...", "ok");
   };
 
   const handleRelease = async (id?: number) => {
-    if (!id) return;
+    if (!id || !token) return;
     const res = await fetch(`${API_BASE}/api/quarantine/${id}/release`, {
       method: "POST",
+      headers: { Authorization: `Bearer ${token}` },
     });
     if (res.ok) {
       const updated: ScanLog = await res.json();
@@ -117,9 +196,10 @@ export default function App() {
   };
 
   const handleDelete = async (id?: number) => {
-    if (!id) return;
+    if (!id || !token) return;
     const res = await fetch(`${API_BASE}/api/quarantine/${id}`, {
       method: "DELETE",
+      headers: { Authorization: `Bearer ${token}` },
     });
     if (res.ok) {
       const updated: ScanLog = await res.json();
@@ -133,14 +213,15 @@ export default function App() {
     showToast("SHA-256 hash copied to clipboard", "ok");
   };
 
-  const counts = useMemo(() => {
-    return {
+  const counts = useMemo(
+    () => ({
       ALL: logs.length,
       APPROVED: logs.filter((l) => l.status === "APPROVED").length,
       QUARANTINED: logs.filter((l) => l.status === "QUARANTINED").length,
       DELETED: logs.filter((l) => l.status === "DELETED").length,
-    };
-  }, [logs]);
+    }),
+    [logs]
+  );
 
   const filteredLogs = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -155,6 +236,76 @@ export default function App() {
     });
   }, [logs, activeTab, search]);
 
+  // ---------- LOGIN / REGISTER SCREEN ----------
+  if (!token || !user) {
+    return (
+      <div className="auth-page">
+        <div className="auth-card">
+          <div className="auth-header">
+            <span className="brand-icon">🛡️</span>
+            <h1>Air-Gapped USB Gatekeeper</h1>
+            <p>Sign in to access your private scan workspace</p>
+          </div>
+
+          <div className="auth-tabs">
+            <button
+              className={authMode === "login" ? "active" : ""}
+              onClick={() => {
+                setAuthMode("login");
+                setAuthError("");
+              }}
+            >
+              Login
+            </button>
+            <button
+              className={authMode === "register" ? "active" : ""}
+              onClick={() => {
+                setAuthMode("register");
+                setAuthError("");
+              }}
+            >
+              Create Account
+            </button>
+          </div>
+
+          <form onSubmit={handleAuthSubmit} className="auth-form">
+            <label>
+              Username
+              <input
+                type="text"
+                placeholder="e.g. himanshu"
+                value={username}
+                onChange={(e) => setUsername(e.target.value)}
+                required
+              />
+            </label>
+            <label>
+              Password
+              <input
+                type="password"
+                placeholder="Minimum 4 characters"
+                value={password}
+                onChange={(e) => setPassword(e.target.value)}
+                required
+              />
+            </label>
+
+            {authError && <div className="auth-error">{authError}</div>}
+
+            <button type="submit" className="auth-submit" disabled={authLoading}>
+              {authLoading
+                ? "Please wait..."
+                : authMode === "login"
+                ? "Sign In"
+                : "Create Workspace"}
+            </button>
+          </form>
+        </div>
+      </div>
+    );
+  }
+
+  // ---------- DASHBOARD SCREEN ----------
   return (
     <div className="page">
       {toast && <div className={`toast toast-${toast.type}`}>{toast.text}</div>}
@@ -167,20 +318,22 @@ export default function App() {
               <h1>Air-Gapped USB Gatekeeper</h1>
             </div>
             <p className="subtitle">
-              Interactive Malware Sanitization &amp; Audit Dashboard
+              Workspace: <strong>{user.username}</strong>
             </p>
           </div>
           <div className="header-actions">
             <button className="export-btn" onClick={handleExportCSV}>
-              ⬇ Export CSV Report
+              ⬇ Export CSV
             </button>
             <span className={`badge ${connected ? "online" : "offline"}`}>
               {connected ? "● LIVE MONITOR" : "○ DISCONNECTED"}
             </span>
+            <button className="logout-btn" onClick={handleLogout}>
+              Logout
+            </button>
           </div>
         </header>
 
-        {/* Interactive Drag & Drop Scan Zone */}
         <div
           className={`dropzone ${dragging ? "dropzone-active" : ""}`}
           onDragOver={(e) => {
@@ -208,7 +361,6 @@ export default function App() {
           </div>
         </div>
 
-        {/* Colorful Interactive Tabs / Stat Cards */}
         <section className="tabs-grid">
           <button
             className={`tab-card tab-all ${activeTab === "ALL" ? "active" : ""}`}
@@ -243,7 +395,6 @@ export default function App() {
           </button>
         </section>
 
-        {/* Table + Search */}
         <section className="table-section">
           <div className="table-toolbar">
             <h2>
@@ -279,7 +430,7 @@ export default function App() {
                       {new Date(log.timestamp).toLocaleTimeString()}
                     </td>
                     <td className="filename">{log.filename}</td>
-                    <td className="mono">{formatBytes(log.size_bytes)}</td>
+                    <td className="mono nowrap">{formatBytes(log.size_bytes)}</td>
                     <td>
                       <button
                         className="hash-btn"
@@ -290,9 +441,7 @@ export default function App() {
                       </button>
                     </td>
                     <td>
-                      <span
-                        className={`status-pill ${log.status.toLowerCase()}`}
-                      >
+                      <span className={`status-pill ${log.status.toLowerCase()}`}>
                         {log.status}
                       </span>
                     </td>
@@ -322,7 +471,7 @@ export default function App() {
                 {filteredLogs.length === 0 && (
                   <tr>
                     <td colSpan={7} className="empty">
-                      No matching scan logs. Try switching tabs, clearing your search, or dropping a file above.
+                      No scan logs in your workspace yet. Drop a file above to scan!
                     </td>
                   </tr>
                 )}
@@ -334,6 +483,8 @@ export default function App() {
     </div>
   );
 }
+
+
 
 
 
