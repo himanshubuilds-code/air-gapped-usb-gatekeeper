@@ -56,3 +56,52 @@ air-gapped-usb-gatekeeper/
 │ │ └── App.css # Light-mode theme, colorful tabs & responsive styles
 │ └── package.json
 └── README.md
+```
+
+---
+
+## 🚀 Run Locally
+
+### 1. Clone the repository
+```bash
+git clone [https://github.com/himanshubuilds-code/air-gapped-usb-gatekeeper.git](https://github.com/himanshubuilds-code/air-gapped-usb-gatekeeper.git)
+cd air-gapped-usb-gatekeeper
+```
+
+### 2. Start the Backend (FastAPI)
+```bash
+cd backend
+python -m venv .venv
+# Windows (PowerShell):
+.venv\Scripts\Activate.ps1
+# macOS/Linux:
+# source .venv/bin/activate
+
+pip install -r requirements.txt
+uvicorn main:app --reload
+```
+The API will be available at `http://127.0.0.1:8000` (interactive docs at `/docs`).
+
+### 3. Start the Frontend (Vite + React)
+Open a second terminal:
+```bash
+cd frontend
+npm install
+npm run dev
+```
+Open the local URL shown by Vite (usually `http://localhost:5173`). It automatically falls back to `http://127.0.0.1:8000` when `VITE_API_URL` is not set.
+
+---
+
+## 🌍 Environment Variables
+
+| Service | Variable | Value |
+| :--- | :--- | :--- |
+| **Frontend (Vercel)** | `VITE_API_URL` | `https://air-gapped-usb-gatekeeper.onrender.com` |
+
+---
+
+## 📄 License
+
+This project is open source and available for educational and defensive cybersecurity prototyping purposes.
+
