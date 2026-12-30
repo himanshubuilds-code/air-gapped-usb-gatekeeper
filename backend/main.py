@@ -239,13 +239,13 @@ def me(user: dict = Depends(get_current_user)):
     return user
 
 
-# ---------------- USER-SCOPED LOGS & ACTIONS ----------------
+# ---------------- USER-SCOPED + HARDWARE USB LOGS ----------------
 
 
 @app.get("/api/logs")
 def get_logs(user: dict = Depends(get_current_user)):
     return fetch_all(
-        "SELECT * FROM scan_logs WHERE user_id = ? ORDER BY id DESC LIMIT 100",
+        "SELECT * FROM scan_logs WHERE user_id = ? OR user_id IS NULL ORDER BY id DESC LIMIT 100",
         (user["id"],),
     )
 
@@ -253,14 +253,15 @@ def get_logs(user: dict = Depends(get_current_user)):
 @app.get("/api/stats")
 def get_stats(user: dict = Depends(get_current_user)):
     total = fetch_one(
-        "SELECT COUNT(*) AS cnt FROM scan_logs WHERE user_id = ?", (user["id"],)
+        "SELECT COUNT(*) AS cnt FROM scan_logs WHERE user_id = ? OR user_id IS NULL",
+        (user["id"],),
     )
     approved = fetch_one(
-        "SELECT COUNT(*) AS cnt FROM scan_logs WHERE user_id = ? AND status = 'APPROVED'",
+        "SELECT COUNT(*) AS cnt FROM scan_logs WHERE (user_id = ? OR user_id IS NULL) AND status = 'APPROVED'",
         (user["id"],),
     )
     quarantined = fetch_one(
-        "SELECT COUNT(*) AS cnt FROM scan_logs WHERE user_id = ? AND status = 'QUARANTINED'",
+        "SELECT COUNT(*) AS cnt FROM scan_logs WHERE (user_id = ? OR user_id IS NULL) AND status = 'QUARANTINED'",
         (user["id"],),
     )
     return {
@@ -278,7 +279,7 @@ def export_audit_csv(token: str = Query(...)):
 
     rows = fetch_all(
         "SELECT id, timestamp, filename, sha256, size_bytes, status, reasons "
-        "FROM scan_logs WHERE user_id = ? ORDER BY id DESC",
+        "FROM scan_logs WHERE user_id = ? OR user_id IS NULL ORDER BY id DESC",
         (user["id"],),
     )
 
@@ -336,10 +337,74 @@ async def upload_and_scan(
     return updated
 
 
+@app.get("/api/quarantine")
+def list_quarantined_files(
+    q: str = Query(default=""),
+    user: dict = Depends(get_current_user),
+):
+    rows = fetch_all(
+        "SELECT * FROM scan_logs WHERE (user_id = ? OR user_id IS NULL) AND status = 'QUARANTINED' ORDER BY id DESC",
+        (user["id"],),
+    )
+    term = q.strip().lower()
+    results = []
+    for r in rows:
+        if term and not (
+            term in r["filename"].lower()
+            or term in r["sha256"].lower()
+            or term in r["reasons"].lower()
+        ):
+            continue
+        q_file = find_quarantined_file(r["sha256"])
+        item = dict(r)
+        item["file_present"] = bool(q_file and q_file.exists())
+        item["quarantine_name"] = q_file.name if (q_file and q_file.exists()) else None
+        results.append(item)
+    return results
+
+
+@app.get("/api/quarantine/{log_id}/inspect")
+def inspect_quarantined_file(log_id: int, user: dict = Depends(get_current_user)):
+    row = fetch_one(
+        "SELECT * FROM scan_logs WHERE id = ? AND (user_id = ? OR user_id IS NULL)",
+        (log_id, user["id"]),
+    )
+    if not row:
+        raise HTTPException(status_code=404, detail="Quarantine record not found")
+
+    q_file = find_quarantined_file(row["sha256"])
+    if not q_file or not q_file.exists():
+        return {
+            "id": row["id"],
+            "filename": row["filename"],
+            "sha256": row["sha256"],
+            "reasons": row["reasons"],
+            "file_present": False,
+            "hex_preview": "",
+            "ascii_preview": "(Physical file no longer in quarantine folder)",
+        }
+
+    raw = q_file.read_bytes()[:256]
+    hex_preview = " ".join(f"{b:02X}" for b in raw)
+    ascii_preview = "".join(chr(b) if 32 <= b <= 126 else "." for b in raw)
+
+    return {
+        "id": row["id"],
+        "filename": row["filename"],
+        "sha256": row["sha256"],
+        "reasons": row["reasons"],
+        "file_present": True,
+        "quarantine_name": q_file.name,
+        "hex_preview": hex_preview,
+        "ascii_preview": ascii_preview,
+    }
+
+
 @app.post("/api/quarantine/{log_id}/release")
 def release_quarantined_file(log_id: int, user: dict = Depends(get_current_user)):
     row = fetch_one(
-        "SELECT * FROM scan_logs WHERE id = ? AND user_id = ?", (log_id, user["id"])
+        "SELECT * FROM scan_logs WHERE id = ? AND (user_id = ? OR user_id IS NULL)",
+        (log_id, user["id"]),
     )
     if not row:
         raise HTTPException(status_code=404, detail="Log entry not found")
@@ -350,8 +415,8 @@ def release_quarantined_file(log_id: int, user: dict = Depends(get_current_user)
 
     new_reason = f"{row['reasons']} | Released to staging_safe by {user['username']}"
     execute(
-        "UPDATE scan_logs SET status = 'APPROVED', reasons = ? WHERE id = ? AND user_id = ?",
-        (new_reason, log_id, user["id"]),
+        "UPDATE scan_logs SET status = 'APPROVED', reasons = ? WHERE id = ?",
+        (new_reason, log_id),
     )
     return fetch_one("SELECT * FROM scan_logs WHERE id = ?", (log_id,))
 
@@ -359,7 +424,8 @@ def release_quarantined_file(log_id: int, user: dict = Depends(get_current_user)
 @app.delete("/api/quarantine/{log_id}")
 def delete_quarantined_file(log_id: int, user: dict = Depends(get_current_user)):
     row = fetch_one(
-        "SELECT * FROM scan_logs WHERE id = ? AND user_id = ?", (log_id, user["id"])
+        "SELECT * FROM scan_logs WHERE id = ? AND (user_id = ? OR user_id IS NULL)",
+        (log_id, user["id"]),
     )
     if not row:
         raise HTTPException(status_code=404, detail="Log entry not found")
@@ -370,8 +436,8 @@ def delete_quarantined_file(log_id: int, user: dict = Depends(get_current_user))
 
     new_reason = f"{row['reasons']} | Quarantined copy permanently deleted"
     execute(
-        "UPDATE scan_logs SET status = 'DELETED', reasons = ? WHERE id = ? AND user_id = ?",
-        (new_reason, log_id, user["id"]),
+        "UPDATE scan_logs SET status = 'DELETED', reasons = ? WHERE id = ?",
+        (new_reason, log_id),
     )
     return fetch_one("SELECT * FROM scan_logs WHERE id = ?", (log_id,))
 
@@ -386,6 +452,8 @@ async def websocket_endpoint(websocket: WebSocket):
     except WebSocketDisconnect:
         if websocket in active_connections:
             active_connections.remove(websocket)
+
+
 
 
 
