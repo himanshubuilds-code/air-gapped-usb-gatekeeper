@@ -122,15 +122,25 @@ async def broadcast_event(data: dict):
 
 
 def handle_usb_inserted(drive_path: Path):
-    """Scans top-level files on a newly plugged-in USB drive."""
+    """Scans files (including subfolders) on a newly plugged-in USB drive."""
+    print(f"[USB MONITOR] Starting scan on {drive_path}...")
+    found = 0
     try:
-        for item in drive_path.iterdir():
+        for item in drive_path.rglob("*"):
             if item.is_file() and not item.name.startswith("."):
-                if item.stat().st_size > 25 * 1024 * 1024:
+                if "System Volume Information" in item.parts or "$RECYCLE.BIN" in item.parts:
                     continue
+                if item.stat().st_size > 25 * 1024 * 1024:
+                    print(f"[USB MONITOR] Skipped (>25MB): {item.name}")
+                    continue
+
+                print(f"[USB MONITOR] Scanning: {item}")
                 result = scan_usb_file_readonly(item)
+                found += 1
                 if result and loop:
                     asyncio.run_coroutine_threadsafe(broadcast_event(result), loop)
+
+        print(f"[USB MONITOR] Finished scanning {drive_path}. Total files scanned: {found}")
     except Exception as e:
         print(f"[USB MONITOR] Error scanning {drive_path}: {e}")
 
@@ -452,6 +462,8 @@ async def websocket_endpoint(websocket: WebSocket):
     except WebSocketDisconnect:
         if websocket in active_connections:
             active_connections.remove(websocket)
+
+
 
 
 
