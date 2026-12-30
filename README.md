@@ -1,107 +1,118 @@
-# 🛡️ Air-Gapped USB Gatekeeper
+# 🛡️ Air-Gapped USB & Malware Gatekeeper (Anti-APT Kiosk)
 
-An interactive malware sanitization, USB monitoring, and audit dashboard built with **FastAPI**, **React**, **TypeScript**, and **SQLite**.
-
-Designed to run offline on Windows kiosks with real USB drive auto-detection—and deployed live on the web with browser-based drag-and-drop file scanning and isolated per-user workspaces.
+An offline-capable defensive cybersecurity prototype built with **Python (FastAPI)**, **React + TypeScript (Vite)**, **Watchdog**, and a hybrid **SQLite / Neon PostgreSQL** database. It monitors incoming files, verifies file signatures (magic bytes), catches spoofed/double-extension threats, isolates suspicious files into a quarantine vault, and provides safe hex/ASCII inspection with audit log exports.
 
 ---
 
-## 🌐 Live Demo
+## ⚠️ Important: Offline & Local Windows Requirement
 
-* **Frontend (Vercel):** [https://air-gapped-usb-gatekeeper-08.vercel.app](https://air-gapped-usb-gatekeeper-08.vercel.app)
-* **Backend API (Render):** [https://air-gapped-usb-gatekeeper.onrender.com/docs](https://air-gapped-usb-gatekeeper.onrender.com/docs)
-
-> *Note: The backend runs on Render's free tier, so the first request after inactivity may take ~50 seconds to wake up.*
-
----
-
-## ✨ Features
-
-* **Multi-User Authentication** — Register, log in, and log out with salted PBKDF2-HMAC password hashing (`hashlib`) and Bearer session tokens. Each user gets an isolated workspace with their own scan logs, quarantine actions, and CSV exports.
-* **Offline File Sanitization Engine** — Checks files without external API calls:
-  * **SHA-256** cryptographic hashing (with one-click copy in the UI)
-  * **Double-extension detection** (e.g., `invoice.pdf.exe`)
-  * **Blocked executable & script extensions** (`.exe`, `.bat`, `.ps1`, `.vbs`, `.js`, `.msi`, `.dll`, `.sh`, etc.)
-  * **Magic-byte & header verification** (detects hidden `MZ` Windows executables and spoofed PDF/PNG/JPG/Office headers)
-  * **EICAR** antivirus test signature detection
-* **Drag-and-Drop Browser Scanning** — Upload and scan any file directly from the dashboard with real-time WebSocket updates and toast notifications.
-* **Windows USB Drive Auto-Detection** — Polls for newly inserted removable drives on Windows (`ctypes`) and scans top-level files in read-only mode without altering the original USB drive. Automatically skipped on Linux cloud hosts.
-* **Quarantine Management** — Inspect flagged files and **Release** them to `staging_safe/` or permanently **Delete** them.
-* **Interactive Light-Mode UI** — Clean white dashboard with colorful filter tabs (**All Scans**, **Approved**, **Quarantined**, **Deleted**), live search across filenames/hashes/reasons, and **CSV audit report export**.
+> **🔌 Offline mode and physical USB auto-detection ONLY work when you run this program locally on Windows.**
+>
+> * **💻 Local Windows Setup (`localhost:5173` + `127.0.0.1:8000`):** To run the program **offline** and test automatic physical USB drive detection and recursive scanning, you must run both the backend and frontend locally on your Windows machine.
+> * **🌐 Open / Live Web Link (Vercel + Render):** The hosted website runs on a remote Linux cloud server (Render) over the internet. It **does not** run offline and has no physical access to the USB ports on your laptop—opening the live link supports **manual drag-and-drop file uploads**, persistent user accounts, scan history, quarantine management, and CSV audit exports, but **will not** work offline or automatically detect/scan plugged-in USB drives.
 
 ---
 
-## 🛠️ Tech Stack
+## ✨ Key Features
 
-| Layer | Technology |
-| :--- | :--- |
-| **Backend** | Python, FastAPI, Uvicorn, Watchdog, SQLite (`audit.db`) |
-| **Frontend** | React, TypeScript, Vite, CSS |
-| **Hosting** | Render (Backend API), Vercel (Frontend) |
-
----
-
-## 📁 Project Structure
-
-```text
-air-gapped-usb-gatekeeper/
-├── backend/
-│ ├── main.py # FastAPI app, auth, REST/WebSocket API, Watchdog & USB monitor
-│ ├── scanner.py # SQLite schema, SHA-256 hashing & offline threat checks
-│ ├── usb_monitor.py # Windows removable drive polling (guarded for Linux)
-│ └── requirements.txt # Python dependencies
-├── frontend/
-│ ├── src/
-│ │ ├── App.tsx # Login/Signup, Drag-and-Drop scanner & interactive dashboard
-│ │ └── App.css # Light-mode theme, colorful tabs & responsive styles
-│ └── package.json
-└── README.md
-```
+- **🔌 Offline Operation & Physical USB Auto-Detection (Local Windows Only):** Runs completely offline using local SQLite when `DATABASE_URL` is unset, automatically detects newly inserted removable drives (e.g., `E:\`), and recursively scans files (including subfolders) in read-only mode while skipping Windows system folders (`System Volume Information`, `$RECYCLE.BIN`).
+- **🔍 Magic-Byte & Threat Screening:** Flags spoofed extensions (e.g., a text file renamed to `.pdf` without `%PDF-` header bytes), double extensions (e.g., `.pdf.exe`), blocked executable/script extensions, and known test signatures (EICAR).
+- **🔒 Quarantine Vault & Safe Inspection:** Isolates flagged files and lets users search quarantined records, inspect the first 256 bytes via safe **Hex + ASCII previews** (without executing the file), release safe files to `staging_safe/`, or permanently delete them.
+- **👤 Persistent Accounts & Scan History:** Preserves exact user-entered username capitalization (with case-insensitive login/duplicate checks) and stores user accounts, sessions, and scan logs persistently across logouts and redeployments using **Neon PostgreSQL** in production and **SQLite** locally.
+- **📊 Live WebSocket Feed & Audit Exports:** Streams real-time scan results to the dashboard and exports user-scoped + hardware USB scan logs to CSV.
 
 ---
 
-## 🚀 Run Locally
+## 🧰 Tech Stack
 
-### 1. Clone the repository
-```bash
-git clone [https://github.com/himanshubuilds-code/air-gapped-usb-gatekeeper.git](https://github.com/himanshubuilds-code/air-gapped-usb-gatekeeper.git)
-cd air-gapped-usb-gatekeeper
-```
+- **⚙️ Backend:** Python, FastAPI, Uvicorn, Watchdog, `python-multipart`
+- **🎨 Frontend:** React, TypeScript, Vite, CSS
+- **🗄️ Database:** SQLite (local offline development) / Neon PostgreSQL (production via `DATABASE_URL`)
+- **☁️ Deployment:** Vercel (frontend) & Render (backend)
 
-### 2. Start the Backend (FastAPI)
-```bash
+---
+
+## 🚀 How to Run Locally on Windows (Required for Offline Mode & USB Testing)
+
+### 1️⃣ Start the Backend (Windows)
+
+Open a terminal in the project root, navigate into `backend`, activate your virtual environment, install dependencies (including `python-multipart` for file uploads), and start FastAPI:
+
+```powershell
 cd backend
-python -m venv .venv
-# Windows (PowerShell):
-.venv\Scripts\Activate.ps1
-# macOS/Linux:
-# source .venv/bin/activate
-
+.\.venv\Scripts\Activate.ps1
 pip install -r requirements.txt
+pip install python-multipart
 uvicorn main:app --reload
 ```
-The API will be available at `http://127.0.0.1:8000` (interactive docs at `/docs`).
 
-### 3. Start the Frontend (Vite + React)
+You should see:
+```text
+[USB MONITOR] Started. Currently connected removable drives: set()
+INFO: Application startup complete.
+```
+
+*(Note: Keep the terminal inside `backend/`, otherwise Uvicorn will report `Could not import module "main"`.)*
+
+### 2️⃣ Start the Frontend
+
 Open a second terminal:
-```bash
+
+```powershell
 cd frontend
 npm install
 npm run dev
 ```
-Open the local URL shown by Vite (usually `http://localhost:5173`). It automatically falls back to `http://127.0.0.1:8000` when `VITE_API_URL` is not set.
+
+Open **`http://localhost:5173`** in your browser.
+
+### 3️⃣ Test Physical USB Auto-Detection
+
+1. Make sure both `http://127.0.0.1:8000` (backend) and `http://localhost:5173` (frontend) are running.
+2. **Unplug** your USB drive if it was already connected before starting Uvicorn, wait 2–3 seconds, and **plug it back in**.
+3. Watch the backend terminal—it will log:
+   ```text
+   [USB MONITOR] New USB drive detected: E:\
+   [USB MONITOR] Starting scan on E:\...
+   [USB MONITOR] Finished scanning E:\. Total files scanned: <N>
+   ```
+4. Refresh **`http://localhost:5173`** (or watch the live feed) to view the scanned USB files, stats, and any quarantined items.
 
 ---
 
-## 🌍 Environment Variables
+## 🧪 Safe Quarantine Test (Windows Defender Friendly)
 
-| Service | Variable | Value |
+To test the quarantine engine without triggering Windows Defender:
+
+1. Open **Notepad** and type any harmless text (e.g., `This is a fake PDF test`).
+2. Click **File → Save As**, change **Save as type** to **`All Files (*.*)`**, and save it as **`invoice.pdf`**.
+3. Upload `invoice.pdf` on the dashboard (or place it on your test USB drive).
+4. The scanner will flag it as **`QUARANTINED`** with reason **`File signature mismatch for .pdf`** because the file does not start with `%PDF-` magic bytes.
+
+---
+
+## 🔑 Environment Variables
+
+- **`DATABASE_URL`** *(optional locally, required on Render)*: Set to your Neon PostgreSQL connection string for persistent cloud storage. When unset locally, the backend defaults to SQLite for offline operation.
+- **`VITE_API_URL`** *(frontend)*: Points to `http://127.0.0.1:8000` for local offline/USB testing or your Render backend URL for the hosted Vercel deployment.
+
+---
+
+## 📡 API Overview
+
+| Method | Endpoint | Description |
 | :--- | :--- | :--- |
-| **Frontend (Vercel)** | `VITE_API_URL` | `https://air-gapped-usb-gatekeeper.onrender.com` |
-
----
-
-## 📄 License
-
-This project is open source and available for educational and defensive cybersecurity prototyping purposes.
+| `POST` | `/api/auth/register` | 📝 Register a new account (preserves username capitalization) |
+| `POST` | `/api/auth/login` | 🔐 Log in (case-insensitive username lookup) |
+| `POST` | `/api/auth/logout` | 🚪 Invalidate the current session token |
+| `GET` | `/api/auth/me` | 👤 Get the current authenticated user |
+| `GET` | `/api/logs` | 📋 Fetch user scans and hardware USB scans (`user_id IS NULL`) |
+| `GET` | `/api/stats` | 📊 Fetch total, approved, and quarantined counts |
+| `POST` | `/api/scan/upload` | 📤 Manually upload and scan a file |
+| `GET` | `/api/quarantine?q=` | 🔎 List and search quarantined files |
+| `GET` | `/api/quarantine/{log_id}/inspect` | 🧬 Safely preview the first 256 bytes (Hex + ASCII) |
+| `POST` | `/api/quarantine/{log_id}/release` | ✅ Release a quarantined file to `staging_safe/` |
+| `DELETE` | `/api/quarantine/{log_id}` | 🗑️ Permanently delete a quarantined file |
+| `GET` | `/api/export/csv?token=` | 📥 Export scan audit logs as CSV |
+| `WS` | `/ws/live` | ⚡ Real-time WebSocket stream for scan events |
 
